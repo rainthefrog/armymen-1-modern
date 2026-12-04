@@ -110,6 +110,7 @@ static Row g_rows[] = {
     { "Diagnostic logging",       &g_cfg.log, "debug", "log" },                           /* tester log; 0/1 here, higher detail remains an ini option */
     { "Classic gameplay (restart)", &g_cfg.classic_gameplay, "preset", "classic_gameplay" },
     { "Modern HUD layout (restart)", &g_cfg.modern_hud_layout, "hud", "modern_layout" },
+    { "Six weapon boxes in multiplayer", &g_cfg.six_weapons_mp, "controls", "six_weapons_mp" },   /* weapons.c (2026-12-03) */
 };
 #define ROWS ((int)(sizeof g_rows / sizeof g_rows[0]))
 #define SPEED_ROW ROWS                 /* game speed */

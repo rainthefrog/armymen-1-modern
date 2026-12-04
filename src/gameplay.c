@@ -80,8 +80,10 @@ static void vehicle_regen(void)
     last_hp = hp;
 }
 
+static unsigned g_play_run;                      /* the mission run of the last gameplay frame (gameplay_mp_started) */
 void gameplay_frame(void)
 {
+    { BYTE *sg = *(BYTE **)0x697520; if (sg && !IsBadReadPtr(sg, 0x2d4)) g_play_run = gameplay_run(NULL, NULL); }   /* Sarge is in play */
     weapon_range();
     capture_frame();                             /* capture.c: Sarge in an enemy vehicle */
     barricades_frame();                          /* barricades.c: Sarge stuck on a barricade */
@@ -275,6 +277,21 @@ __asm__(".globl _crush_stub\n"
  * Sarge's current weapon TYPE (FUN_004402b0: widget +0x4c data +8 = FUN_00448d70) read as "ens/"): mission 7 lost (Sarge
  * alive), entered again from the menus - weapons.c kept its boxes (same Sarge, same mission number) and swapped a
  * weapon record of the previous run, freed and reused for text, into Sarge's slot. */
+/* ---------------------------------------------------------------- multiplayer (2026-12-03)
+ * gpGame +0x68 = game type: 0 = one player, 1 / 2 = the multiplayer types (the game's own tests, e.g. 0x409290,
+ * 0x41ac10, 0x423d30). No game object (menus before a game) counts as one player. */
+int gameplay_multiplayer(void)
+{
+    BYTE *g = *(BYTE **)0x4b3f70;
+    return g && !IsBadReadPtr(g, 0x80) && *(int *)(g + 0x68) != 0;
+}
+
+/* The multiplayer match is running: a gameplay frame (controls.c -> gameplay_frame) WITH Sarge (*0x697520) has run in
+ * this mission run. The dispatcher already runs on the setup screen (chat box SEND TO / START; 2026-12-03 the first
+ * version keyed on the frame alone and the setup panel split again), but Sarge's pointer is only set at START - the
+ * medkits, recording and "first gameplay frame" all wait for it and start together at START (user log 2026-12-03). */
+int gameplay_mp_started(void) { return gameplay_multiplayer() && g_play_run && g_play_run == gameplay_run(NULL, NULL); }
+
 static unsigned g_run = 1;
 #define GP_GAME_STATE ((int (__fastcall *)(void *, int))0x423d00)   /* thiscall: the game's state (4 loading, 5 play) */
 static int last_s = -999, last_m = -999, last_t = -1, last_gs = -1;

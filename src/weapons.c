@@ -72,7 +72,16 @@ static int g_slot_box[SLOTS] = { 0, -1, -1 };   /* box showing each slot's weapo
 static BYTE *g_owner;                           /* the Sarge the boxes belong to */
 static void *g_seen[SLOTS];                     /* slot items at the end of the last frame (drops) */
 
-static int six(void) { return g_cfg.controls_modern && g_cfg.six_weapons; }
+/* 2026-12-03 multiplayer: the SETUP screen (before START) has another panel (chat box SEND TO / START), the B column
+ * broke it - there the game's own three slots. Once the match runs (gameplay_mp_started) the six boxes are back, the
+ * same as single player ([controls] six_weapons_mp = 1, user: "swap back to the second slot weapons with no
+ * restrictions"). */
+static int six(void)
+{
+    if (!g_cfg.controls_modern || !g_cfg.six_weapons) return 0;
+    if (!gameplay_multiplayer()) return 1;
+    return g_cfg.six_weapons_mp && gameplay_mp_started();
+}
 static int have_room(void);
 static int boxes(void) { return have_room() ? BOXES : SLOTS; }   /* 640 wide: column A only */
 static int box_row(int b) { return b % SLOTS; }

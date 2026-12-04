@@ -30,6 +30,11 @@
 
 /* ---------------------------------------------------------------- anchors */
 
+/* 2026-12-03 (user screenshot: the multiplayer HUD cut into pieces): the multiplayer panel is a different picture (chat box
+ * SEND TO / START on the left, other columns), so the single-player zone cuts (ZONE_*_X) split it wrongly. In a
+ * multiplayer game the panel stays ONE piece at 1x, bottom centre, as with [hud] corners=0. */
+static int corners(void) { return g_cfg.hud_corners && !gameplay_multiplayer(); }
+
 int layout_active(void)
 {
     if (g_cfg.width == LAYOUT_DESIGN_W && g_cfg.height == LAYOUT_DESIGN_H) return 0;
@@ -144,7 +149,7 @@ static Zones zones(void)
     Zones z = { 0 };
     for (int g = 0; g < G_COUNT; g++) z.q[g] = ONE;
     z.qk = ONE;
-    if (!layout_active() || !g_cfg.hud_corners) return z;
+    if (!layout_active() || !corners()) return z;
     int w = g_cfg.width, gap = layout_hud_gap();
     int mid_w = ZONE_AIR_X - ZONE_MID_X + gap, air_w = ZONE_MAP_X - ZONE_AIR_X;
     int frame_w = ZONE_KNOB_X - ZONE_MAP_X, knob_w = LAYOUT_DESIGN_W - ZONE_KNOB_X;
@@ -368,7 +373,7 @@ static RECT icon_rect(const Zones *z, int g)
     SetRect(&i, x, y, x + s, y + s);
     return i;
 }
-static int icons_shown(void) { return layout_view_is_gameplay() && layout_active() && g_cfg.hud_corners && !panel_is_open() && !layout_any_panel_open(); }
+static int icons_shown(void) { return layout_view_is_gameplay() && layout_active() && corners() && !panel_is_open() && !layout_any_panel_open(); }
 
 /* panel.c, left press: on a shown resize icon -> next size of that group. 1 = taken. */
 static RECT last; static int last_g = -1; static DWORD last_at;   /* the last resize click (repeat window) */

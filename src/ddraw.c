@@ -75,6 +75,7 @@ void config_load(void)
     g_cfg.controls_run_speed = (float)atof(buf);
     if (g_cfg.controls_run_speed < 1.0f || g_cfg.controls_run_speed > 4.0f) g_cfg.controls_run_speed = 1.6f;
     g_cfg.six_weapons = GetPrivateProfileIntA("controls", "six_weapons", 1, ini);
+    g_cfg.six_weapons_mp = GetPrivateProfileIntA("controls", "six_weapons_mp", 1, ini);   /* 2026-12-03 user */
     g_cfg.cheat_keys = GetPrivateProfileIntA("debug", "cheat_keys", 0, ini);   /* test aids (Ctrl+T/I/B/G): off unless set */
     g_cfg.record_runs = GetPrivateProfileIntA("debug", "record_runs", DEFAULT_RECORD_RUNS, ini) != 0;
     g_cfg.update_check = GetPrivateProfileIntA("update", "check", 1, ini) != 0;
@@ -92,6 +93,8 @@ void config_load(void)
     g_cfg.longer_range = GetPrivateProfileIntA("gameplay", "longer_range", 1, ini);
     g_cfg.fix_squash = GetPrivateProfileIntA("gameplay", "fix_squash", 1, ini);
     g_cfg.drive_enemy_vehicles = GetPrivateProfileIntA("gameplay", "drive_enemy_vehicles", 1, ini);   /* on by default (2026-11-20, user expected it) */
+    g_cfg.net_prewarm = GetPrivateProfileIntA("network", "prewarm", 1, ini);   /* 2026-12-03: no pause entering Multi-Player */
+    g_cfg.net_search_ms = GetPrivateProfileIntA("network", "search_ms", 1500, ini);   /* 2026-12-03: 0 = DirectPlay default (~5 s) */
     g_cfg.vehicle_bailout = GetPrivateProfileIntA("gameplay", "vehicle_bailout", 1, ini);
     g_cfg.vehicle_reverse = GetPrivateProfileIntA("controls", "vehicle_reverse", 1, ini);   /* vehicles.c (2026-11-20) */
     g_cfg.turret_smooth = GetPrivateProfileIntA("controls", "turret_smooth", 1, ini);
@@ -450,6 +453,7 @@ void dd_present(DDraw *dd, int frame_end)
 {
     missionpath_screen_note();                      /* missionpath.c: restart vs fresh entry (menus seen) */
     gameplay_run(NULL, NULL);                       /* gameplay.c: notes every mission (re)start (also seen during loading) */
+    netmenu_frame();                                /* netmenu.c: DirectPlay prewarm (multiplayer menus without pauses) */
     record_screen_note();                           /* record.c: closes active mission segment when returning to menus */
     if (!dd->primary || !dd->hwnd) return;
     if (dd->coop & DDSCL_FULLSCREEN) make_fullscreen_window(dd);

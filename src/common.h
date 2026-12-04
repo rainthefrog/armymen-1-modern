@@ -91,6 +91,7 @@ struct Config {
     float controls_camera_lead;     /* camera leads toward the pointer by this x its offset (0 = centred) */
     float controls_camera_smooth_ms;/* camera easing time constant (0 = no easing) */
     int six_weapons;                /* [controls] six_weapons: a spare per weapon slot (weapons.c) */
+    int six_weapons_mp;             /* [controls] six_weapons_mp: the six boxes also in a running multiplayer match (weapons.c) */
     int cheat_keys;                 /* [debug] cheat_keys: Ctrl+T teleport, Ctrl+I invulnerable (controls.c) */
     int health_regen;               /* [gameplay] health_regen: Sarge heals slowly (gameplay.c) */
     /* shooting rules (bullets.c), one switch per group - Mod Settings, COMBAT tab */
@@ -108,6 +109,8 @@ struct Config {
     int weapon_range_pct;           /* [gameplay] weapon_range_pct (default 120) */
     int height_rules;               /* [gameplay] height_rules: HEIGHTS_STANCE / _AM2 / _ORIGINAL (/ _MODDED, ini only) (bullets.c) */
     int drive_enemy_vehicles;       /* [gameplay] drive_enemy_vehicles: Sarge may drive empty enemy vehicles (capture.c) */
+    int net_prewarm;                /* [network] prewarm: DirectPlay loaded + connections listed in the background (netmenu.c) */
+    int net_search_ms;              /* [network] search_ms: wait of the first (synchronous) game search when joining (netmenu.c) */
     int vehicle_bailout;            /* [gameplay] vehicle_bailout: Sarge leaves a destroyed vehicle alive (capture.c) */
     int vehicle_reverse;            /* [controls] vehicle_reverse: click-to-drive plans with reversing (vehicles.c) */
     int turret_smooth;              /* [controls] turret_smooth: turret holds its aim while the hull turns, eased (vehicles.c) */
@@ -942,6 +945,10 @@ void vehicles_savestate(void); void modern_savestate(void); void fences_savestat
 void controls_savestate(void);
 void clock_restore(DWORD tick);             /* clock.c: the game clock (our GetTickCount) set to tick */
 void gameplay_run_resync(void);             /* gameplay.c: after a load - the game clock went back, NOT a new mission run */
+int  gameplay_multiplayer(void);            /* gameplay.c: gpGame +0x68 != 0 (a multiplayer game) */
+int  gameplay_mp_started(void);             /* gameplay.c: a multiplayer match is running (past the setup screen / START) */
+void netmenu_frame(void);                  /* netmenu.c: per frame - starts the DirectPlay prewarm once */
+void netmenu_install(void);                /* netmenu.c: hooks of the multiplayer menu calls */
 extern unsigned surf_count_made, surf_count_gone;   /* surface.c: surfaces created / destroyed (savestate.c log) */
 typedef struct { Surf *s; LONG ref; } SurfRef;
 int surf_snapshot(SurfRef *out, int max);   /* surface.c: surfaces alive + reference counts (savestate.c) */

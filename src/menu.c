@@ -30,6 +30,7 @@
 #define ID_PIN      0xA115
 #define ID_SECTOR   0xA116
 #define ID_AREA     0xA117
+#define ID_SIX_MP   0xA118
 #define ID_LAST     0xA1FF
 
 typedef struct { int id; const char *label; int *value; const char *section, *key; } Item;
@@ -40,6 +41,7 @@ static Item g_gameplay[] = {
     { ID_MODERN,   "&Modern controls (mouse aim, move, run)", &g_cfg.controls_modern, NULL, NULL },
     { ID_REGEN,    "&Health regeneration (slow, stops while under fire)", &g_cfg.health_regen, "gameplay", "health_regen" },
     { ID_SHOOT,    "&Shoot over fences and walls", &g_cfg.shoot_over, "gameplay", "shoot_over" },
+    { ID_SIX_MP,   "Six &weapon boxes in multiplayer", &g_cfg.six_weapons_mp, "controls", "six_weapons_mp" },
     { ID_UPD_AUTO, "Check for &updates at start", &g_cfg.update_check, "update", "check" },
 };
 static Item g_graphics[] = {
