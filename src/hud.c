@@ -94,6 +94,19 @@ int hud_panel_art(void **image, RECT *src)
     return 1;
 }
 
+/* 2026-12-09 CRASH FIX (user log, v0.1.3: EXCEPTION 0xc0000005 at ddraw+0x11a3f in art_tops, display thread
+ * mask_rows -> layout_hud_mask_row, right after "Play Again" on the mission-over screen): g_panel_image kept
+ * pointing at the panel surface after the game freed it while loading the mission again. surface.c calls this
+ * when a surface is destroyed: the panel picture is forgotten until the game draws the panel again. */
+void hud_forget(Surf *s)
+{
+    if (s && g_panel_image == s) {
+        g_panel_image = NULL; layout_panel_art_forget();
+        static int n;
+        if (n++ < 20) mlog("hud: the panel picture %p was freed - forgotten until the game draws the panel again", (void *)s);
+    }
+}
+
 /* A picture pointer the game hands us may be stale (crash 2026-11-21, mission 10 restart: pic = ff2d2418, read in
  * this hook - most likely a freed weapon box record, see weapons.c f950aaa). Unreadable = not drawn, logged with the
  * calling game function. */
@@ -424,6 +437,7 @@ void hud_draw_picture_raw(void *picture, int x, int y)
 static void hud_finish_frame_body(Surf *s)
 {
     modmenu_tick();                                  /* F10 from play: on into Mod Settings (also on paused frames) */
+    layout_panel_art_refresh();                      /* the display thread's zoom mask reads only this copy */
     /* Only on frames the game really drew: while paused (pause menu) the game shows the same back
      * buffer again without redrawing it, and enlarging / darkening it again would stack up. */
     if (layout_view_is_gameplay() && !g_hud_fresh) return;

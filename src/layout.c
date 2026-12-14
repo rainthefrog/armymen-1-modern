@@ -473,6 +473,27 @@ void layout_draw_resize_icon(Surf *b)
  * the rows between frames, layout_hud_mask_signature). */
 static int art_margin(const Surf *art, const RECT *src, int d, int ry);
 static const short *art_tops(const Surf *art, const RECT *src);
+/* 2026-12-09 CRASH FIX (user log, v0.1.3: EXCEPTION at ddraw+0x11a3f in art_tops, called from the display thread:
+ * display_thread -> mask_rows -> layout_hud_mask_row, right after "Play Again" while the game thread freed and made
+ * the mission's surfaces again). The display thread read the panel art's pixels; the game thread frees that surface
+ * whenever it likes. Now the display thread never touches the art: the game thread copies the margin table here
+ * once per finished frame (layout_panel_art_refresh, hud.c) and clears it when the panel surface is destroyed
+ * (layout_panel_art_forget via hud_forget, surface.c, under the present lock). A table half-copied while the display
+ * thread reads it is a one-row cosmetic slip, put right on the mask's next pass; no freed memory is read. */
+static short g_mask_tops[LAYOUT_DESIGN_W];
+static volatile int g_mask_tops_ok;
+static void art_tops_reset(void);
+void layout_panel_art_refresh(void)
+{
+    void *art_v; RECT src;
+    Surf *art = hud_panel_art(&art_v, &src) ? (Surf *)art_v : NULL;
+    if (art && (!art->bits || !art->has_ck || src.right - src.left < LAYOUT_DESIGN_W || src.bottom - src.top < PANEL_ROWS)) art = NULL;
+    if (!art) { g_mask_tops_ok = 0; return; }
+    const short *t = art_tops(art, &src);
+    if (!g_mask_tops_ok || memcmp(g_mask_tops, t, sizeof g_mask_tops)) memcpy(g_mask_tops, t, sizeof g_mask_tops);
+    g_mask_tops_ok = 1;
+}
+void layout_panel_art_forget(void) { g_mask_tops_ok = 0; art_tops_reset(); }
 void layout_hud_mask_row(int y, BYTE *row, int w)
 {
     memset(row, 0, w);
@@ -480,10 +501,7 @@ void layout_hud_mask_row(int y, BYTE *row, int w)
     Zones z = zones();
     int dx, dy; layout_offset(ANCHOR_HUD, &dx, &dy);
     int h = g_cfg.height;
-    void *art_v; RECT src;
-    Surf *art = hud_panel_art(&art_v, &src) ? (Surf *)art_v : NULL;
-    if (art && (!art->bits || !art->has_ck || src.right - src.left < LAYOUT_DESIGN_W || src.bottom - src.top < PANEL_ROWS)) art = NULL;
-    const short *tops = art ? art_tops(art, &src) : NULL;     /* first solid panel row per design column (rows above = margin) */
+    const short *tops = g_mask_tops_ok ? g_mask_tops : NULL;  /* first solid panel row per design column (rows above = margin) */
     static const int starts[] = { 0, ZONE_MID_X, LAYOUT_HUD_SPLIT_X, ZONE_AIR_X, ZONE_MAP_X, ZONE_KNOB_X, LAYOUT_DESIGN_W };
     int off[6];
     for (int i = 0; i < 6; i++) off[i] = layout_hud_dx(starts[i]);
@@ -557,11 +575,18 @@ unsigned layout_hud_mask_signature(void)
  * its column)? See-through pixels BELOW that are holes the game fills with other pictures (the logo, the
  * minimap, the message window): they are part of the interface and are copied when enlarged. */
 /* the first solid row of every design column of the panel art (rows above it are margin); kept per art picture */
+static short g_art_top[LAYOUT_DESIGN_W]; static const BYTE *g_art_bits; static RECT g_art_src;
+static void art_tops_reset(void) { g_art_bits = NULL; }    /* a new surface may get the freed one's pixel address */
 static const short *art_tops(const Surf *art, const RECT *src)
 {
-    static short top[LAYOUT_DESIGN_W]; static const BYTE *cached_bits; static RECT cached_src;
-    if (art->bits != cached_bits || !EqualRect(src, &cached_src)) {
-        cached_bits = art->bits; cached_src = *src;
+    short *top = g_art_top;
+    if (art->bits != g_art_bits || !EqualRect(src, &g_art_src)) {
+        g_art_bits = art->bits; g_art_src = *src;
+        /* 2026-12-09: the source rectangle must lie inside the picture (else: no margin, all solid) */
+        if (src->left < 0 || src->top < 0 || src->left + LAYOUT_DESIGN_W > art->w || src->top + PANEL_ROWS > art->h) {
+            memset(top, 0, sizeof g_art_top);
+            return top;
+        }
         for (int c = 0; c < LAYOUT_DESIGN_W; c++) {
             int r = 0;
             for (; r < PANEL_ROWS; r++) {

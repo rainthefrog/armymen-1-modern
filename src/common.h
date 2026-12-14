@@ -304,6 +304,9 @@ void weapons_note_text(int x, int y, int font, int colour); /* weapons.c: ammo t
 void weapons_draw_markers(Surf *back);     /* weapons.c: HUD spare markers, finished frame */
 void controls_draw_sprint(Surf *back);     /* controls.c: "SPRINT" on the HUD while running */
 int hud_panel_art(void **image, RECT *src); /* hud.c: the HUD panel picture (surface, src rect) */
+void hud_forget(Surf *s);                  /* hud.c: surface freed (surface.c, under the present lock) */
+void layout_panel_art_refresh(void);       /* layout.c: game thread, per finished frame: panel margins for the mask */
+void layout_panel_art_forget(void);        /* layout.c: the panel picture was freed */
 void hud_draw_picture_raw(void *picture, int x, int y);   /* hud.c: at a final screen position */
 int layout_hud_dx(int design_x);           /* layout.c: HUD x offset (split panel) */
 int layout_hud_gap(void);                  /* layout.c: width of the spare-weapon gap in the HUD */

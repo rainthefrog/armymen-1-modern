@@ -529,6 +529,7 @@ static void surf_destroy(Surf *s)
     all_remove(s);
     present_lock();                                 /* the display thread may be reading it (hdsprites.c) */
     hdsprites_forget(s);
+    hud_forget(s);                                  /* the HUD panel picture (layout.c zoom mask, weapons.c) */
     present_unlock();
     if (s->back) surf_release(s->back);
     if (s->dc) { SelectObject(s->dc, s->old_bmp); DeleteDC(s->dc); }
