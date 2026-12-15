@@ -235,7 +235,7 @@ static void px(int x, int y, BYTE c)
     /* route line (g_route): above the ground, behind every object, faint where one covers it (user).
      * Upscaled battlefield on: the GPU does that (hdworld_under_run - 30 % under objects); otherwise
      * one pixel in three where the original sprite covers it (8-bit picture, no blending). */
-    if (g_route && g_cfg.hd_world) {
+    if (g_route && hdworld_on()) {
         /* drawn over the battlefield on the screen itself (mask 1: Sarge drawn again on top of a rock or
          * tree by roofs.c, explosions ...): those are in front of the ground - the line stays behind them */
         BYTE *ov = hdworld_over_mask(b);
@@ -300,12 +300,10 @@ static void lane_clip(double a, double b, double lo, double hi, double *x0, doub
     if (v < *x1) *x1 = v;
 }
 /* 2026-11-25 (user: "the mission path is small in regular textures but big in the hd textures. should be big in
- * both"): without the upscaled battlefield the lane is the same LANE_W band, but the 8-bit picture cannot blend.
- * The band's runs go into a mask first (1 = edge, 2 = fill; the fill pass overwrites the inside exactly like the
- * GPU path, so joints between legs stay clean), then lane_mask_flush paints it once: the edge solid, the fill as a
- * sparse diagonal hatch anchored to the world (no shimmer while scrolling). Constant colours only, so painting the
- * same frame twice gives the same bytes. px() keeps the interface out and thins the lane under objects. */
-#define LANE_HATCH 3              /* 8-bit fill: every LANE_HATCH-th diagonal */
+ * both"): without the upscaled battlefield the lane is the same LANE_W band. The band's runs go into a mask first
+ * (1 = edge, 2 = fill; the fill pass overwrites the inside exactly like the GPU path, so joints between legs stay
+ * clean). 2026-12-14: the mask is blended into the ground through palette tables (lane_mask_blend, modern_ground_copy)
+ * - the old solid edge + sparse hatch drawn over everything at the end of the frame is gone. */
 static BYTE *g_lmask; static int g_lmask_w, g_lmask_h, g_lm_x0, g_lm_y0, g_lm_x1, g_lm_y1;
 static int lane_mask_begin(int w, int h)
 {
@@ -318,23 +316,6 @@ static int lane_mask_begin(int w, int h)
     return 1;
 }
 static void px(int x, int y, BYTE c);
-static void lane_mask_flush(BYTE edge, BYTE fillc)
-{
-    BYTE *m = g_lmask;
-    g_lmask = NULL;                                           /* px() below draws for real */
-    if (!m) return;
-    unsigned ox = (unsigned)(CAMERA_X + 0x10000), oy = (unsigned)(CAMERA_Y + 0x10000);
-    for (int y = g_lm_y0; y <= g_lm_y1; y++) {
-        BYTE *row = m + (size_t)y * g_lmask_w;
-        for (int x = g_lm_x0; x < g_lm_x1; x++) {
-            BYTE v = row[x];
-            if (!v) continue;
-            row[x] = 0;
-            if (v == 1) px(x, y, edge);
-            else if (((ox + x) + (oy + y)) % LANE_HATCH == 0) px(x, y, fillc);
-        }
-    }
-}
 /* one run of the band on row y: through the ground-level fill, the interface (HUD) left out */
 static void lane_run(int y, int xa, int xb, BYTE c, int fill)
 {
@@ -353,7 +334,7 @@ static void lane_run(int y, int xa, int xb, BYTE c, int fill)
         if (xb > ob.right) lane_run(y, ob.right, xb, c, fill);
         return;
     }
-    if (g_lmask) {                                            /* 8-bit picture: collect, drawn by lane_mask_flush */
+    if (g_lmask) {                                            /* 8-bit picture: collect, blended by lane_mask_blend */
         memset(g_lmask + (size_t)y * g_lmask_w + xa, fill ? 2 : 1, (size_t)(xb - xa));
         if (y < g_lm_y0) g_lm_y0 = y;
         if (y > g_lm_y1) g_lm_y1 = y;
@@ -361,8 +342,8 @@ static void lane_run(int y, int xa, int xb, BYTE c, int fill)
         if (xb > g_lm_x1) g_lm_x1 = xb;
         return;
     }
-    if (g_cfg.hd_world && y < g_hud_top && hdworld_under_fill(b, y, xa, xb, c)) return;
-    if (g_cfg.hd_world && hdworld_over_mask(b)) {             /* HUD rows: the runs between interface pixels */
+    if (hdworld_on() && y < g_hud_top && hdworld_under_fill(b, y, xa, xb, c)) return;
+    if (hdworld_on() && hdworld_over_mask(b)) {             /* HUD rows: the runs between interface pixels */
         int s = -1;
         for (int x = xa; x <= xb; x++) {
             int ok = x < xb && !on_interface(x, y);
@@ -963,6 +944,166 @@ static void radial_draw(void)
     for (int y = cy + R1 + 3; y < cy + R1 + 14; y++) for (int x = cx - cw / 2 - 4; x < cx + cw / 2 + 4; x++) shade(x, y, 2);
     text_centred(cx, cy + R1 + 5, cap, g_radial_stance ? light : khaki);
 }
+/* DRAW-IN (2026-11-21, user: "would be cool to animate it drawing in instead of just popping it in"): when a new
+ * leg is shown (missionpath_points_key changed; 2026-11-21: was "other first point / count" - the escort lane starts at the
+ * moving vehicle, so that restarted the draw-in every frame), the lane grows along the route from its start over LANE_DRAW_MS-ish
+ * (length / LANE_DRAW_PX_S, clamped LANE_DRAW_MIN..MAX ms, eased out); waypoint rings appear when reached.
+ * 2026-12-14: a function of its own - the 8-bit ground pass (modern_ground_copy) and the overlay both use it. */
+#define LANE_DRAW_PX_S 2200.0
+#define LANE_DRAW_MIN  500
+#define LANE_DRAW_MAX  1500
+static int lane_points_now(const MissionPt **out)
+{
+    const MissionPt *mp; int n = missionpath_points(&mp);
+    static int anim_key = -1; static DWORD anim_t0; static MissionPt anim_pts[2048];
+    if (n >= 2) {
+        DWORD tnow = GetTickCount();
+        int key = missionpath_points_key();
+        if (key != anim_key) {
+            anim_key = key; anim_t0 = tnow;
+        }
+        double len = 0;
+        for (int i = 0; i + 1 < n; i++) len += sqrt((double)(mp[i + 1].x - mp[i].x) * (mp[i + 1].x - mp[i].x) + (double)(mp[i + 1].y - mp[i].y) * (mp[i + 1].y - mp[i].y));
+        double dur = len / LANE_DRAW_PX_S * 1000.0;
+        if (dur < LANE_DRAW_MIN) dur = LANE_DRAW_MIN;
+        if (dur > LANE_DRAW_MAX) dur = LANE_DRAW_MAX;
+        double f = (tnow - anim_t0) / dur;
+        if (f < 1.0 && n <= (int)(sizeof anim_pts / sizeof *anim_pts)) {
+            f = 1.0 - (1.0 - f) * (1.0 - f);            /* ease out */
+            double want = len * f, acc = 0;
+            int k = 0;
+            anim_pts[k++] = mp[0];
+            for (int i = 0; i + 1 < n; i++) {
+                double seg = sqrt((double)(mp[i + 1].x - mp[i].x) * (mp[i + 1].x - mp[i].x) + (double)(mp[i + 1].y - mp[i].y) * (mp[i + 1].y - mp[i].y));
+                if (acc + seg <= want) { anim_pts[k++] = mp[i + 1]; acc += seg; continue; }
+                double t = seg > 0 ? (want - acc) / seg : 0;
+                MissionPt e = mp[i + 1];
+                e.x = (short)(mp[i].x + (mp[i + 1].x - mp[i].x) * t); e.y = (short)(mp[i].y + (mp[i + 1].y - mp[i].y) * t);
+                e.wp = 0;                                    /* the ring when the line gets there */
+                anim_pts[k++] = e;
+                break;
+            }
+            mp = anim_pts; n = k;
+        }
+    }
+    *out = mp;
+    return n;
+}
+/* The band (both passes: the edge colour first at full width, then the fill inside), only segments near the screen. */
+static void lane_band(const MissionPt *mp, int n, int W, int H)
+{
+    int R = LANE_W / 2, m = R + 2;
+    for (int pass = 0; pass < 2; pass++)
+    for (int i = 0; i + 1 < n; i++) {
+        int x0, y0, x1, y1; to_screen(mp[i].x, mp[i].y, &x0, &y0); to_screen(mp[i + 1].x, mp[i + 1].y, &x1, &y1);
+        if ((x0 < -m && x1 < -m) || (y0 < -m && y1 < -m) || (x0 >= W + m && x1 >= W + m) || (y0 >= H + m && y1 >= H + m)) continue;
+        float r = pass ? (float)(R - LANE_EDGE) : (float)R;
+        BYTE c = pass ? C_LANE_FILL : C_LANE_EDGE;
+        if (!mp[i + 1].dashed) { lane_piece(x0, y0, x1, y1, 0.0f, 1.0f, 1, r, c, pass); continue; }
+        double len = sqrt((double)(x1 - x0) * (x1 - x0) + (double)(y1 - y0) * (y1 - y0));
+        if (len < 1) continue;
+        for (double s = 0; s < len; s += LANE_DASH_ON + LANE_DASH_OFF) {   /* flat-ended dashes; the fill stops short of the ends */
+            double e = s + LANE_DASH_ON < len ? s + LANE_DASH_ON : len, inset = pass ? LANE_EDGE : 0;
+            if (e - s < 6 || e - s <= 2 * inset) continue;   /* no stub at the leg's end */
+            lane_piece(x0, y0, x1, y1, (float)((s + inset) / len), (float)((e - inset) / len), 0, r, c, pass);
+        }
+    }
+}
+/* 8-BIT LANE, SEE-THROUGH (2026-12-14, user: without the upscaled battlefield the lane "draws over everything and is
+ * unusable"): the 8-bit picture cannot blend at the end of the frame, so the band is blended INTO THE GROUND instead -
+ * right after the game copied its map surface into the frame (surface.c -> hdworld_note_copy -> modern_ground_copy).
+ * The map surface already holds the figures and objects of layers 0..2 (it keeps them between frames and redraws
+ * only dirty regions, render rules: never edit it in place), so the band leaves out every pixel a world sprite covers
+ * - the game's own sprite-mask test on the remembered cells (roofs_cell_hit, the same data as the route line's
+ * under_sprite; render rule 1: from the game's data, never by comparing screen colours). The air layer (helicopter,
+ * shells) is drawn after this copy and covers the band by itself. Each remaining ground byte is replaced by its
+ * blended colour through a palette table (g_lut_fill / g_lut_edge: the palette colour mixed with the lane colour by
+ * LANE_FILL_A / LANE_EDGE_A, nearest palette entry; rebuilt when the palette changes). Only bytes the copy just wrote
+ * are blended (clipped to its rectangle), so a pixel is never blended twice. */
+static BYTE g_lut_fill[256], g_lut_edge[256]; static PALETTEENTRY g_lut_pal[256]; static int g_lut_ok;
+static int lut_nearest(int r, int g, int b, const Pal *p)
+{
+    int best = 0, bd = 1 << 30;
+    for (int i = 0; i < 256; i++) {
+        if (i >= 176 && i < 240) continue;                    /* the four army colour ramps (recoloured art) */
+        int dr = p->e[i].peRed - r, dg = p->e[i].peGreen - g, db = p->e[i].peBlue - b, d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+static int lane_luts(void)
+{
+    Pal *p = g_dd ? g_dd->pal : NULL;
+    if (!p) return 0;
+    if (g_lut_ok && !memcmp(g_lut_pal, p->e, sizeof g_lut_pal)) return 1;
+    memcpy(g_lut_pal, p->e, sizeof g_lut_pal);
+    for (int i = 0; i < 256; i++) {
+        int r = p->e[i].peRed, g = p->e[i].peGreen, b = p->e[i].peBlue;
+        g_lut_fill[i] = (BYTE)lut_nearest((int)(r + (255 - r) * LANE_FILL_A + 0.5f), (int)(g + (255 - g) * LANE_FILL_A + 0.5f), (int)(b + (255 - b) * LANE_FILL_A + 0.5f), p);
+        g_lut_edge[i] = (BYTE)lut_nearest((int)(r + (250 - r) * LANE_EDGE_A + 0.5f), (int)(g + (250 - g) * LANE_EDGE_A + 0.5f), (int)(b + (240 - b) * LANE_EDGE_A + 0.5f), p);
+    }
+    g_lut_ok = 1;
+    return 1;
+}
+/* the collected band (lane_mask_begin .. lane_run) blended into frame d inside rectangle c; the mask is cleared */
+static void lane_mask_blend(Surf *d, RECT c)
+{
+    BYTE *m = g_lmask;
+    g_lmask = NULL;
+    if (!m) return;
+    for (int y = g_lm_y0; y <= g_lm_y1; y++) {
+        BYTE *row = m + (size_t)y * g_lmask_w, *dst = d->bits + (size_t)y * d->pitch;
+        int in_y = y >= c.top && y < c.bottom && y < d->h;
+        for (int x = g_lm_x0; x < g_lm_x1; x++) {
+            BYTE v = row[x];
+            if (!v) continue;
+            row[x] = 0;
+            if (!in_y || x < c.left || x >= c.right || x >= d->w || on_interface(x, y)) continue;
+            dst[x] = v == 1 ? g_lut_edge[dst[x]] : g_lut_fill[dst[x]];
+        }
+    }
+}
+/* the collected band minus every pixel a world sprite covers (remembered cells, the game's sprite-mask test) */
+static void lane_mask_uncover(void)
+{
+    if (!g_lmask || g_lm_x1 <= g_lm_x0 || g_lm_y1 < g_lm_y0) return;
+    static BYTE *cells[4096];
+    int nc = roofs_cells_list_layer(cells, 4096, 1), cx = CAMERA_X, cy = CAMERA_Y;   /* pass 0 (bridge): the lane runs over it */
+    for (int i = 0; i < nc; i++) {
+        const int *w = (const int *)(cells[i] + 0x1c);       /* world rect (roofs.c CELL_WRECT) */
+        int x0 = w[0] - cx, y0 = w[1] - cy, x1 = w[2] - cx, y1 = w[3] - cy;
+        if (x0 < g_lm_x0) x0 = g_lm_x0;
+        if (y0 < g_lm_y0) y0 = g_lm_y0;
+        if (x1 > g_lm_x1) x1 = g_lm_x1;
+        if (y1 > g_lm_y1 + 1) y1 = g_lm_y1 + 1;
+        if (x0 >= x1 || y0 >= y1) continue;
+        int any = 0;                                          /* a lane pixel inside the rect at all? (cheap first) */
+        for (int y = y0; y < y1 && !any; y++) { const BYTE *row = g_lmask + (size_t)y * g_lmask_w; for (int x = x0; x < x1; x++) if (row[x]) { any = 1; break; } }
+        if (!any || !roofs_cell_hit_ok(cells[i])) continue;
+        for (int y = y0; y < y1; y++) {
+            BYTE *row = g_lmask + (size_t)y * g_lmask_w;
+            for (int x = x0; x < x1; x++) if (row[x] && roofs_cell_hit(cells[i], x + cx, y + cy)) row[x] = 0;
+        }
+    }
+}
+/* hdworld.c (hdworld_note_copy, game thread): the game copied its map (the ground) into the frame at rectangle r */
+void modern_ground_copy(Surf *d, RECT r)
+{
+    if (hdworld_on() || !g_loaded || !d || !d->bits || !SARGE || !layout_view_is_gameplay()) return;
+    RECT c;
+    if (!IntersectRect(&c, &r, &(RECT){ 0, 0, d->w < g_cfg.width ? d->w : g_cfg.width, d->h < g_cfg.height ? d->h : g_cfg.height })) return;
+    const MissionPt *mp; int n = lane_points_now(&mp);
+    if (n < 2) return;
+    colours();
+    if (!lane_luts()) return;
+    Surf *keep = g_b; g_b = d;
+    int W = g_cfg.width, H = g_cfg.height;
+    LARGE_INTEGER q0, q1; QueryPerformanceCounter(&q0);
+    if (lane_mask_begin(W, H)) { lane_band(mp, n, W, H); lane_mask_uncover(); lane_mask_blend(d, c); }
+    QueryPerformanceCounter(&q1); prof_add(PR_O_MPATH, q1.QuadPart - q0.QuadPart);
+    g_b = keep;
+}
+
 static void modern_draw_body(Surf *b)
 {
     BYTE *u = SARGE;
@@ -1029,67 +1170,14 @@ static void modern_draw_body(Surf *b)
          * their palette index: modern_lane, gpu.c ps_world); a leg the planner did not find is dashed (flat-ended
          * dashes). Each waypoint: a ring with its number. Drawn as row runs, only segments touching the screen. */
         QueryPerformanceCounter(&q0);
-        const MissionPt *mp; int n = missionpath_points(&mp);
-        /* DRAW-IN (2026-11-21, user: "would be cool to animate it drawing in instead of just popping it in"): when a new
-         * leg is shown (missionpath_points_key changed; 2026-11-21: was "other first point / count" - the escort lane starts at the
-         * moving vehicle, so that restarted the draw-in every frame), the lane grows along the route from its start over LANE_DRAW_MS-ish
-         * (length / LANE_DRAW_PX_S, clamped LANE_DRAW_MIN..MAX ms, eased out); waypoint rings appear when reached. */
-        #define LANE_DRAW_PX_S 2200.0
-        #define LANE_DRAW_MIN  500
-        #define LANE_DRAW_MAX  1500
-        static int anim_key = -1; static DWORD anim_t0; static MissionPt anim_pts[2048];
-        if (n >= 2) {
-            DWORD tnow = GetTickCount();
-            int key = missionpath_points_key();
-            if (key != anim_key) {
-                anim_key = key; anim_t0 = tnow;
-            }
-            double len = 0;
-            for (int i = 0; i + 1 < n; i++) len += sqrt((double)(mp[i + 1].x - mp[i].x) * (mp[i + 1].x - mp[i].x) + (double)(mp[i + 1].y - mp[i].y) * (mp[i + 1].y - mp[i].y));
-            double dur = len / LANE_DRAW_PX_S * 1000.0;
-            if (dur < LANE_DRAW_MIN) dur = LANE_DRAW_MIN;
-            if (dur > LANE_DRAW_MAX) dur = LANE_DRAW_MAX;
-            double f = (tnow - anim_t0) / dur;
-            if (f < 1.0 && n <= (int)(sizeof anim_pts / sizeof *anim_pts)) {
-                f = 1.0 - (1.0 - f) * (1.0 - f);            /* ease out */
-                double want = len * f, acc = 0;
-                int k = 0;
-                anim_pts[k++] = mp[0];
-                for (int i = 0; i + 1 < n; i++) {
-                    double seg = sqrt((double)(mp[i + 1].x - mp[i].x) * (mp[i + 1].x - mp[i].x) + (double)(mp[i + 1].y - mp[i].y) * (mp[i + 1].y - mp[i].y));
-                    if (acc + seg <= want) { anim_pts[k++] = mp[i + 1]; acc += seg; continue; }
-                    double t = seg > 0 ? (want - acc) / seg : 0;
-                    MissionPt e = mp[i + 1];
-                    e.x = (short)(mp[i].x + (mp[i + 1].x - mp[i].x) * t); e.y = (short)(mp[i].y + (mp[i + 1].y - mp[i].y) * t);
-                    e.wp = 0;                                    /* the ring when the line gets there */
-                    anim_pts[k++] = e;
-                    break;
-                }
-                mp = anim_pts; n = k;
-            }
-        }
+        const MissionPt *mp; int n = lane_points_now(&mp);
         if (n >= 2) {
             g_route = 1;
             int W = g_cfg.width, H = g_cfg.height;
-            if (!g_cfg.hd_world) under_begin(CAMERA_X - 8, CAMERA_Y - 8, CAMERA_X + W + 8, CAMERA_Y + H + 8);
-            int R = LANE_W / 2, m = R + 2;
-            int masked = !g_cfg.hd_world && lane_mask_begin(W, H);   /* 8-bit: the same band, painted by lane_mask_flush */
-            for (int pass = 0; pass < 2; pass++)            /* the edge colour first at full width, then the fill inside */
-            for (int i = 0; i + 1 < n; i++) {
-                int x0, y0, x1, y1; to_screen(mp[i].x, mp[i].y, &x0, &y0); to_screen(mp[i + 1].x, mp[i + 1].y, &x1, &y1);
-                if ((x0 < -m && x1 < -m) || (y0 < -m && y1 < -m) || (x0 >= W + m && x1 >= W + m) || (y0 >= H + m && y1 >= H + m)) continue;
-                float r = pass ? (float)(R - LANE_EDGE) : (float)R;
-                BYTE c = pass ? C_LANE_FILL : C_LANE_EDGE;
-                if (!mp[i + 1].dashed) { lane_piece(x0, y0, x1, y1, 0.0f, 1.0f, 1, r, c, pass); continue; }
-                double len = sqrt((double)(x1 - x0) * (x1 - x0) + (double)(y1 - y0) * (y1 - y0));
-                if (len < 1) continue;
-                for (double s = 0; s < len; s += LANE_DASH_ON + LANE_DASH_OFF) {   /* flat-ended dashes; the fill stops short of the ends */
-                    double e = s + LANE_DASH_ON < len ? s + LANE_DASH_ON : len, inset = pass ? LANE_EDGE : 0;
-                    if (e - s < 6 || e - s <= 2 * inset) continue;   /* no stub at the leg's end */
-                    lane_piece(x0, y0, x1, y1, (float)((s + inset) / len), (float)((e - inset) / len), 0, r, c, pass);
-                }
-            }
-            if (masked) lane_mask_flush(C_LANE_EDGE, C_LANE_FILL);
+            /* upscaled battlefield: the band here, the GPU blends its two bytes; 8-bit: it was blended into the ground
+             * already (modern_ground_copy, before the objects were drawn) - only the rings below, thinned under objects */
+            if (hdworld_on()) lane_band(mp, n, W, H);
+            else under_begin(CAMERA_X - 8, CAMERA_Y - 8, CAMERA_X + W + 8, CAMERA_Y + H + 8);
             for (int i = 1; i < n; i++) {                   /* waypoint: a solid ring (dark outside, white inside) */
                 if (!mp[i].wp) continue;
                 int wx, wy; to_screen(mp[i].x, mp[i].y, &wx, &wy);
@@ -1206,18 +1294,6 @@ static void modern_draw_body(Surf *b)
             else if (hi.state == HEAL_NO_WAY) text(mx + 14, my + 6, "TOO FAR", C_GREY, 1);
             else { wsprintfA(s, "MEDKIT x%d: CLICK A SOLDIER", hi.kits); text(mx + 14, my + 6, s, C_WHITE, 1); }
             text(mx + 14, my + 16, "RIGHT CLICK: CANCEL", C_GREY, 1);   /* 2026-11-21 user: "med kits don't cancel" (also H, Esc, a weapon) */
-        }
-    }
-    {   /* the enemy soldier under the fire pointer: his kind (drops.c, 2026-11-21, user: "mouseover on enemies should tell
-         * me rifleman, flameman, mortarman, etc."), from the game's data (his weapon), centred above his sprite; black
-         * outline so it reads on every terrain; [modern] enemy_labels */
-        const char *kind; int kx, ky;
-        if (modern_on(MOD_ENEMY_LABELS) && drops_hover_label(&kind, &kx, &ky)) {
-            int x, y; to_screen(kx, ky, &x, &y);
-            x -= (int)strlen(kind) * 3; y -= 22;                     /* above the health bar / awareness mark over his head */
-            for (int oy = -1; oy <= 1; oy++)
-                for (int ox = -1; ox <= 1; ox++) if (ox || oy) text(x + ox, y + oy, kind, C_BLACK, 0);
-            text(x, y, kind, C_WHITE, 0);
         }
     }
     {   /* the minesweeper carried (mines.c, 2026-11-21): from the game's data (Sarge, the mine objects, the plate =
@@ -1422,8 +1498,6 @@ static void modern_draw_body(Surf *b)
         box(x - 6, y - 6, x + 146, y + 34, C_BLACK);
         text(x, y, l1, C_YELLOW, 0); text(x, y + 10, l2, C_WHITE, 0); text(x, y + 20, l3, C_WHITE, 0);
     }
-    if (g_radial_open) radial_draw();
-    stance_picker_draw();
     g_b = NULL;
     mt[5] += 0; if (GetTickCount() - mt_at > 2000) { if (g_cfg.log >= 2) mlog("modern times 2s (ms): enemy bars %.1f target bars %.1f mpath build %.1f mpath draw %.1f", mt[0], mt[1], mt[2], mt[3]); memset(mt, 0, sizeof mt); mt_at = GetTickCount(); }
 }
@@ -1580,7 +1654,28 @@ static void savestate_draw(Surf *b)
     box(x - 6, y - 5, x + w + 5, y + 12, C_BLACK);
     text(x, y, m, strncmp(m, "CANNOT", 6) ? C_YELLOW : C_RED, 0);
 }
-void modern_draw(Surf *b) { PROF_BEGIN(t); modern_draw_body(b); { Surf *keep = g_b; g_b = b; hud_rows_reset(); { Guard gd; if (GUARD_TRY(gd, "enemy alerts (modern.c)")) { alerts_draw(b); guard_leave(&gd); } } savestate_draw(b); g_b = keep; } PROF_END(t, PR_OVERLAY); }   /* timed (trace) */
+/* the enemy soldier under the fire pointer: his kind (drops.c, 2026-11-21, user: "mouseover on enemies should tell
+ * me rifleman, flameman, mortarman, etc."), from the game's data (his weapon), centred above his sprite; black
+ * outline so it reads on every terrain; [modern] enemy_labels. 2026-12-14: drawn after the enemy alerts (modern_draw) -
+ * another soldier's awareness wedge was drawn over the word */
+static void hover_label_draw(void)
+{
+    if (!g_b || !g_b->bits || !SARGE || !layout_view_is_gameplay()) return;
+    const char *kind; int kx, ky;
+    if (modern_on(MOD_ENEMY_LABELS) && drops_hover_label(&kind, &kx, &ky)) {
+        int x, y; to_screen(kx, ky, &x, &y);
+        /* above everything over his head: health bar (top-7..0), awareness wedge / bar / eye (top-15..-10), the "!" /
+         * "?" alert (top-25..-12) - 2026-12-14: at top-22 the wedge sat in the middle of the word (Wine check) */
+        x -= (int)strlen(kind) * 3; y -= 34;
+        for (int oy = -1; oy <= 1; oy++)
+            for (int ox = -1; ox <= 1; ox++) if (ox || oy) text(x + ox, y + oy, kind, C_BLACK, 0);
+        text(x, y, kind, C_WHITE, 0);
+    }
+}
+void modern_draw(Surf *b) { PROF_BEGIN(t); modern_draw_body(b); { Surf *keep = g_b; g_b = b; hud_rows_reset(); { Guard gd; if (GUARD_TRY(gd, "enemy alerts (modern.c)")) { alerts_draw(b); guard_leave(&gd); } } savestate_draw(b);
+    /* the radial menu and the stance picker last: over the enemy alerts too (2026-12-14: the awareness wedges showed
+     * through the open radial menu) */
+    g_b = b; hover_label_draw(); if (g_radial_open) radial_draw(); stance_picker_draw(); g_b = keep; } PROF_END(t, PR_OVERLAY); }   /* timed (trace) */
 
 /* minimap.c tooltip (2026-11-20: the game's cached message font drew nothing there on Windows - empty box) */
 /* 2026-11-21 (user: "still not showing the map info"): the minimap tip's box lies over the HUD (air support box) and px()

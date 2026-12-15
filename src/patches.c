@@ -182,9 +182,25 @@ void patches_apply(void)
     /* FUN_004084a0: skip the DirectPlayLobby probe that makes Windows offer to install DirectPlay. */
     static const BYTE dp_o[] = { 0xe8,0xb8,0xe7,0x01,0x00 };
     static const BYTE dp_n[] = { 0x0f,0x1f,0x44,0x00,0x00 };
+    /* No disc needed (2026-12-15, user: "can we also add that same patch for the original?"). The retail CD exe is the
+     * GOG build except GOG's no-CD patch (notes/armymen1-re-facts.md "Retail CD exe vs GOG exe"); this is that patch,
+     * in memory. FUN_00420a60 (__thiscall, ecx = 0x4fe4a0) looks for a CD drive with the game's volume label and
+     * returns 0 when found. Its callers: FUN_0044f820 (start of a game: je 0x44f886 = found, else the insert-CD
+     * message, whose retry loops back with je 0x44f854) and FUN_00463030 (je 0x463064, retry loop je 0x46303b). The
+     * forward je becomes jmp, the backward one is removed - byte for byte GOG's patch, so on the GOG exe all four
+     * log "already in exe". */
+    static const BYTE cd1_o[] = { 0x74, 0x22 }, cd1_n[] = { 0xeb, 0x22 };
+    static const BYTE cd2_o[] = { 0x74, 0xc5 };
+    static const BYTE cd3_o[] = { 0x74, 0x19 }, cd3_n[] = { 0xeb, 0x19 };
+    static const BYTE cd4_o[] = { 0x74, 0xce };
+    static const BYTE nop2[] = { 0x90, 0x90 };
     const Patch fixed[] = {
         { "palette: use game palette, not GetSystemPaletteEntries", 0x403915, pal_o, pal_n, sizeof pal_o },
         { "startup: skip DirectPlayLobby probe", 0x4084b3, dp_o, dp_n, sizeof dp_o },
+        { "no disc: new game does not look for the CD (0x44f862)", 0x44f862, cd1_o, cd1_n, 2 },
+        { "no disc: no insert-CD retry loop (0x44f88d)", 0x44f88d, cd2_o, nop2, 2 },
+        { "no disc: start-up does not look for the CD (0x463049)", 0x463049, cd3_o, cd3_n, 2 },
+        { "no disc: no insert-CD retry loop (0x46306b)", 0x46306b, cd4_o, nop2, 2 },
     };
     for (size_t i = 0; i < sizeof fixed / sizeof fixed[0]; i++) apply(&fixed[i]);
     hook_call("palette: terrain palette load fills undefined entries (0x403b9d)", PAL_LOAD_CALL, 0x403970,

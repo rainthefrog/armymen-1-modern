@@ -216,6 +216,9 @@ extern struct Config g_cfg;
 extern HMODULE g_self;
 
 void mlog(const char *fmt, ...);
+void mod_start(void);                     /* ddraw.c: the mod's start (DllMain or after compat.c's question) */
+int compat_defer(void);                   /* compat.c: 1 = a question is due at the exe entry point; mod_start waits */
+void compat_log(void);                    /* compat.c: what it found / did, once the log is open */
 void config_load(void);
 void patches_apply(void);
 /* Redirect the game function at va to target with a 5-byte jmp, after checking its first bytes. */
@@ -379,6 +382,7 @@ int roofs_cell_hit_ok(BYTE *cell);                  /* roofs.c: the cell + its s
 int roofs_cell_hit(BYTE *cell, int wx, int wy);     /* roofs.c: the game's sprite-mask test 0x42faf0, guarded */
 void roofs_debug_near(int wx, int wy);
 int roofs_cells_list(BYTE **out, int max);
+int roofs_cells_list_layer(BYTE **out, int max, int min_layer);   /* roofs.c: only cells drawn in pass >= min_layer */
 void roofs_new_frame(void);                                        /* roofs.c: before the battlefield */
 void roofs_draw_ghost(Surf *b);                                     /* roofs.c: after the battlefield */
 void __fastcall roofs_layer_0(void *rect, void *list);            /* roofs.c: FUN_0042e950 per map layer (FUN_0042e3e0) */
@@ -648,6 +652,8 @@ int controls_stance_picker(int *wx, int *wy, int *sel, int *cur);   /* sel 3 = D
 int panel_wheel(int delta);                               /* panel.c: wheel while the F10 panel is open (1 = used) */
 void modern_note_hit(BYTE *item);           /* bullets.c: Sarge's projectile stopped at item */
 void modern_lane(float out[4]);              /* modern.c: mission path band colours (palette indices) + opacity, for gpu.c */
+void modern_ground_copy(Surf *d, RECT r);  /* modern.c: the map was copied into frame d (hdworld_note_copy): 8-bit lane blended into the ground */
+int hdworld_on(void);                      /* hdworld.c: hd_world on AND world.pak loaded */
 void modern_note_shot(void);                /* controls.c: Sarge fired */
 void modern_note_damage(int from_x, int from_y);   /* bullets.c: an enemy projectile hit Sarge */
 /* aware.c: enemy awareness of Sarge ([modern] enemy_awareness) */

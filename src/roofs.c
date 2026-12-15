@@ -113,17 +113,19 @@ static int rects_overlap(const int *a, const int *b)
  * game's point-test layers, such as the Boot Camp shooting-range figures. */
 #define CELLS 4096
 static BYTE *g_cells[CELLS];
+static signed char g_cell_layer[CELLS];             /* the pass it was last drawn in (0..2), -1 = only other paths */
 static int g_cells_n;
+static int g_layer;
 
 static void remember_cell(BYTE *cell)
 {
     unsigned h = (unsigned)((uintptr_t)cell >> 4) * 2654435761u % CELLS;
     for (int i = 0; i < 16; i++) {
         unsigned k = (h + i) % CELLS;
-        if (g_cells[k] == cell) return;
-        if (!g_cells[k]) { g_cells[k] = cell; g_cells_n++; return; }
+        if (g_cells[k] == cell) { if (g_layer >= 0) g_cell_layer[k] = (signed char)g_layer; return; }
+        if (!g_cells[k]) { g_cells[k] = cell; g_cell_layer[k] = (signed char)g_layer; g_cells_n++; return; }
     }
-    g_cells[h] = cell;                                 /* full around here: replace */
+    g_cells[h] = cell; g_cell_layer[h] = (signed char)g_layer;   /* full around here: replace */
 }
 
 void roofs_forget_cells(void) { memset(g_cells, 0, sizeof g_cells); g_cells_n = 0; }
@@ -216,7 +218,7 @@ typedef void (__fastcall *LayerFn)(void *rect, void *list);
 #define ITEM_HEALTH(o) (*(short *)((o) + 0x1c))     /* item hit points (the bank after its blast: 0) */
 typedef struct { BYTE *cell; int rect[4]; } LayerFig;
 typedef struct { BYTE *cell; int rect[4]; const BYTE *data; int dword, wrecked; } LayerFront;
-static int g_layer = -1;                         /* pass being drawn (FUN_0042e3e0), -1 = another path */
+static int g_layer = -1;                         /* pass being drawn (FUN_0042e3e0), -1 = another path (declared above) */
 static LayerFig g_lfig[MAX_LAYER_FIGS]; static int g_nlfig;
 static LayerFront g_lfront[MAX_FRONTS]; static int g_nlfront;
 static int g_layer_redraw;                       /* drawing a figure again: not noted */
@@ -655,6 +657,15 @@ int roofs_cells_list(BYTE **out, int max)
     cells_run_check();
     int n = 0;
     for (int k = 0; k < CELLS && n < max; k++) { BYTE *c = live_cell(k); if (c) out[n++] = c; }
+    return n;
+}
+/* The same, only cells last drawn in pass min_layer or higher (modern.c 8-bit mission path, 2026-12-14: pass 0 holds
+ * flat things the route runs OVER - the Desert 1 bridge; passes 1 / 2 the standing figures, objects and roofs). */
+int roofs_cells_list_layer(BYTE **out, int max, int min_layer)
+{
+    cells_run_check();
+    int n = 0;
+    for (int k = 0; k < CELLS && n < max; k++) { BYTE *c = live_cell(k); if (c && g_cell_layer[k] >= min_layer) out[n++] = c; }
     return n;
 }
 

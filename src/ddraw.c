@@ -391,25 +391,105 @@ static void guard_self_test(const char *ini)
     mlog("guard self-test 2: %s (stage %d, guard %s)", stage == 1 ? "recovered" : "NOT as expected", stage, g_guard ? "still set - WRONG" : "cleared");
 }
 
+/* The mod's start: from DllMain, or - when compat.c has a question to ask first (copy of the exe without the old
+ * compatibility settings) - from the exe's entry point after the answer, still before the game's first instruction. */
+void mod_start(void)
+{
+    present_init();
+    AddVectoredExceptionHandler(1, crash_report);
+    const char *dpi = make_dpi_aware();
+    config_load();
+    mlog("DPI awareness: %s", dpi);
+    report_compat_layers();
+    compat_log();
+    patches_apply();
+    update_cleanup();
+    record_init();
+    guard_self_test(mod_ini_path());
+    hdsprites_start();                              /* upscaled pictures: read the catalogue on its own thread */
+    hdworld_start();                                /* upscaled battlefield: open hdworld.pak */
+    update_check_async(0);                          /* background GitHub Releases check (if [update] check=1) */
+}
+
+/* Only the supported exe (user 2026-12-14: "I want to run this for only the matching exe. write a file that says
+ * wrong version if it doesn't match"). Every patch and hook is made for the GOG Armymen.exe; on any other exe (the
+ * rebuilt decomp, another release) they would hit the wrong bytes - an old dll crashed on the decomp that way. So:
+ * the PE header must be the GOG exe's, else the mod stays off (no compat.c, no patches, no log), DirectDrawCreate /
+ * DirectDrawEnumerateA hand over to Windows' own ddraw.dll, and WRONG_VERSION_FILE in the game folder says why. A
+ * matching start deletes that file again. */
+#define GOG_EXE_STAMP      0x365374bcu        /* IMAGE_FILE_HEADER.TimeDateStamp of the GOG Armymen.exe */
+#define GOG_EXE_IMAGE_SIZE 0x2ba000u          /* IMAGE_OPTIONAL_HEADER.SizeOfImage */
+#define GOG_EXE_FILE_SIZE  993280u            /* bytes on disk (only for the message) */
+#define WRONG_VERSION_FILE L"armymen-mod WRONG VERSION.txt"
+static int g_mod_off;
+
+static int exe_supported(DWORD *stamp, DWORD *image)
+{
+    BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    *stamp = nt->FileHeader.TimeDateStamp;
+    *image = nt->OptionalHeader.SizeOfImage;
+    return *stamp == GOG_EXE_STAMP && *image == GOG_EXE_IMAGE_SIZE;
+}
+
+static void wrong_version_file(int write, DWORD stamp, DWORD image)
+{
+    wchar_t path[MAX_PATH], *slash;
+    if (!GetModuleFileNameW(NULL, path, MAX_PATH) || !(slash = wcsrchr(path, L'\\'))) return;
+    wchar_t exe[MAX_PATH];
+    wcscpy(exe, slash + 1);
+    if ((size_t)(slash + 1 - path) + wcslen(WRONG_VERSION_FILE) >= MAX_PATH) return;
+    wcscpy(slash + 1, WRONG_VERSION_FILE);
+    if (!write) { DeleteFileW(path); return; }
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    wchar_t self[MAX_PATH] = L"";
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    unsigned long size = GetFileAttributesExW(self, GetFileExInfoStandard, &fa) ? fa.nFileSizeLow : 0;
+    char text[1200];
+    int n = snprintf(text, sizeof text,
+        "Army Men Modern (ddraw.dll " MOD_VERSION ") - WRONG VERSION\r\n\r\n"
+        "The mod is OFF: %ls is not the version it supports. The game runs without it.\r\n\r\n"
+        "Supported: Armymen.exe of Army Men (1998), GOG or original CD release, %u bytes.\r\n"
+        "Found:     %ls, %lu bytes (build stamp %08lx, image %#lx).\r\n\r\n"
+        "To use the mod, start that Armymen.exe. To get rid of this note, remove ddraw.dll\r\n"
+        "(and this file) from the game folder.\r\n",
+        exe, GOG_EXE_FILE_SIZE, exe, size, (unsigned long)stamp, (unsigned long)image);
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w;
+    WriteFile(h, text, n > 0 && n < (int)sizeof text ? (DWORD)n : 0, &w, NULL);
+    CloseHandle(h);
+}
+
+/* the mod is off: Windows' own ddraw.dll does everything */
+static FARPROC system_ddraw(const char *fn)
+{
+    static HMODULE sys;
+    if (!sys) {
+        char path[MAX_PATH];
+        UINT n = GetSystemDirectoryA(path, MAX_PATH - 16);
+        if (!n || n >= MAX_PATH - 16) return NULL;
+        strcpy(path + n, "\\ddraw.dll");
+        sys = LoadLibraryA(path);
+    }
+    return sys ? GetProcAddress(sys, fn) : NULL;
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = inst;
         DisableThreadLibraryCalls(inst);
-        present_init();
-        AddVectoredExceptionHandler(1, crash_report);
-        const char *dpi = make_dpi_aware();
-        config_load();
-        mlog("DPI awareness: %s", dpi);
-        report_compat_layers();
-        patches_apply();
-        update_cleanup();
-        record_init();
-        guard_self_test(mod_ini_path());
-        hdsprites_start();                          /* upscaled pictures: read the catalogue on its own thread */
-        hdworld_start();                            /* upscaled battlefield: open hdworld.pak */
-        update_check_async(0);                      /* background GitHub Releases check (if [update] check=1) */
+        DWORD stamp, image;
+        if (!exe_supported(&stamp, &image)) {
+            g_mod_off = 1;
+            wrong_version_file(1, stamp, image);
+            return TRUE;
+        }
+        wrong_version_file(0, 0, 0);
+        if (!compat_defer()) mod_start();           /* compat.c: else mod_start runs after its question */
     } else if (reason == DLL_PROCESS_DETACH) {
+        if (g_mod_off) return TRUE;
         record_shutdown();
         if (g_log) fclose(g_log);
     }
@@ -857,6 +937,10 @@ static const void *const vt_dd2[] = {
 
 HRESULT WINAPI DirectDrawCreate(GUID *guid, LPDIRECTDRAW *out, IUnknown *outer)
 {
+    if (g_mod_off) {                                /* not the supported exe: Windows' own DirectDraw */
+        HRESULT (WINAPI *f)(GUID *, LPDIRECTDRAW *, IUnknown *) = (void *)system_ddraw("DirectDrawCreate");
+        return f ? f(guid, out, outer) : DDERR_GENERIC;
+    }
     DDraw *dd = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *dd);
     if (!dd) return DDERR_OUTOFMEMORY;
     dd->vtbl1 = vt_dd1;
@@ -870,6 +954,10 @@ HRESULT WINAPI DirectDrawCreate(GUID *guid, LPDIRECTDRAW *out, IUnknown *outer)
 
 HRESULT WINAPI DirectDrawEnumerateA(LPDDENUMCALLBACKA cb, LPVOID ctx)
 {
+    if (g_mod_off) {
+        HRESULT (WINAPI *f)(LPDDENUMCALLBACKA, LPVOID) = (void *)system_ddraw("DirectDrawEnumerateA");
+        return f ? f(cb, ctx) : DDERR_GENERIC;
+    }
     cb(NULL, "Primary Display Driver", "display", ctx);
     return DD_OK;
 }

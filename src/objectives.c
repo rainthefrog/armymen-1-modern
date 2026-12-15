@@ -242,11 +242,22 @@ static void draw_pinned(Surf *b)
         /* pixels the GPU shows as the GAME's (the map-edge dither strip, things drawn into the buffer): darkened in the
          * bytes, like the plain picture - the GPU's td darkening only reaches the upscaled ones (2026-11-21, user: "why
          * is the objective fade not consistent?" - a checkered strip at the map edge stayed light) */
+        /* 2026-12-14 (Wine check): the pixels thought upscaled were left light for the GPU to darken -
+         * but with the smooth camera ps_world samples half a pixel off, finds no upscaled ground next to the text and
+         * shows the game pixel: light low-res speckles all over the box. Now EVERY byte is darkened; gpu.c ps_resolve
+         * does not check the byte inside td, and a pixel that is not the map's (the edge strip, the air layer drawn
+         * after the map copy) is marked interface here, so it shows as the darkened game pixel. */
         BYTE *shade = SHADE_40;
         if (shade)
             for (int y = PIN_Y; y < PIN_Y + h; y++) {
                 BYTE *row = b->bits + (size_t)y * b->pitch;
-                for (int x = PIN_X; x < PIN_X + PIN_W; x++) if (!hdworld_pixel_upscaled(b, x, y)) row[x] = shade[shade[row[x]]];
+                int run = -1;
+                for (int x = PIN_X; x <= PIN_X + PIN_W; x++) {
+                    int game = x < PIN_X + PIN_W && !hdworld_pixel_upscaled(b, x, y);
+                    if (game && run < 0) run = x;
+                    if (!game && run >= 0) { hdworld_clear_run(b, y, run, x); run = -1; }
+                    if (x < PIN_X + PIN_W) row[x] = shade[shade[row[x]]];
+                }
             }
         for (int y = 0; y < h; y++) memcpy(before[y], b->bits + (size_t)(PIN_Y + y) * b->pitch + PIN_X, PIN_W);
         g_zones.dim = (RECT){ PIN_X, PIN_Y, PIN_X + PIN_W, PIN_Y + h };

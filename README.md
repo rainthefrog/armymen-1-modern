@@ -17,18 +17,36 @@ Army Men II audio and extensive stability fixes.
 
 The release is one file: `ddraw.dll` (download from [Releases](../../releases)).
 
-1. Use the GOG release of Army Men (1998).
+1. Use the GOG release of Army Men (1998), or the original CD release installed (the mod removes its disc check).
 2. Place `ddraw.dll` beside `Armymen.exe`.
 3. Start the game normally.
 
 The original executable is not modified. The DLL applies the mod in memory when the game starts. An INI, manifest
 and HD-art pack are not required.
 
+The mod only runs with the GOG or original CD `Armymen.exe`. With any other exe it stays off, the game runs without it, and
+`armymen-mod WRONG VERSION.txt` in the game folder says why.
+
 For Proton/Bazzite, add this launch option:
 
 ```text
 WINEDLLOVERRIDES="ddraw=n,b" %command%
 ```
+
+### Compatibility settings
+
+GOG and Windows run the game with old compatibility settings. They can change your screen resolution, keep the game
+on one CPU core and block Alt+Tab. What the mod changes:
+
+| What | When | How to get it back |
+|---|---|---|
+| Adds `Armymen.exe.manifest` next to the game, so Windows no longer treats it as a legacy program (no automatic reduced colour mode) | First start, without asking. The game restarts once if a fix was active. | Delete `Armymen.exe.manifest`. |
+| Removes the game's Compatibility tab settings (yours and all users') | Only if you answer Yes. Windows may ask for administrator rights. | Set them again: right-click `Armymen.exe` > Properties > Compatibility. |
+| Uninstalls GOG's compatibility fixes for the game | Only if you answer Yes. Windows asks for administrator rights. | Reinstall the game, or run `sdbinst goggame_win8.sdb` (Windows 8 and later) or `sdbinst goggame_win7.sdb` (Windows 7) as administrator in the game folder. |
+
+If you answer No, the mod does not ask again (`[compat] offer_fix=1` in `armymen-mod.ini` brings the question back).
+Besides this, the mod only sets the date of `Armymen.exe` to now (so Windows re-reads it) and, on Yes, clears Windows'
+Compatibility Assistant record for the game (Windows writes it again if needed). Nothing else in Windows is changed.
 
 ## Screenshots
 

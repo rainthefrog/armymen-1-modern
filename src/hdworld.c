@@ -1216,6 +1216,8 @@ void hdworld_ramps(float out[64][4])
 void hdworld_note_copy(Surf *d, RECT dr, Surf *s, RECT sr, int keyed, DWORD lo, DWORD hi)
 {
     LARGE_INTEGER a, b;
+    /* the ground was just copied into the frame, no object drawn on it yet: the 8-bit mission path lane goes in here */
+    if (!keyed && d && s && d == BACK_SURF && s == MAP_SURF) modern_ground_copy(d, dr);
     QueryPerformanceCounter(&a);
     note_copy(d, dr, s, sr, keyed, lo, hi);
     QueryPerformanceCounter(&b);
@@ -1329,3 +1331,7 @@ void hdworld_surface_replaced(Surf *s)
     free(s->hd_ref); s->hd_ref = NULL;
     free(s->hd_tiles); s->hd_tiles = NULL;
 }
+
+/* The upscaled battlefield is really drawn: switched on AND world.pak loaded (2026-12-14: hd_world = 1 in a folder
+ * without hd\world.pak drew the mission path lane as solid bytes over everything - modern.c took the GPU path). */
+int hdworld_on(void) { return g_cfg.hd_world && g_ready == 1; }

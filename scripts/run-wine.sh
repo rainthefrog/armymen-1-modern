@@ -18,6 +18,8 @@ ARGS=("$@")
 mkdir -p "$OUT"
 GAMEDIR=/tmp/am
 rm -rf "$GAMEDIR"; cp -r /game "$GAMEDIR"
+find "$GAMEDIR" -maxdepth 1 \( -iname armymen.exe -o -iname armymenmodern.exe \) -delete   # 2026-12-14: one exe only (the test exe)
+rm -f "$GAMEDIR"/armymen-mod*.log "$GAMEDIR"/am_crash.txt   # a run that writes no log must not show the mounted folder's old one
 cp "$EXE" "$GAMEDIR/Armymen.exe"
 # EXTRA="a.dll b.ini": extra files dropped into the game folder (e.g. our ddraw.dll). Use with
 # WINEDLLOVERRIDES="ddraw=n,b" so Wine loads ours instead of its builtin.
@@ -56,9 +58,27 @@ if [ ! -f "$WINEPREFIX/system.reg" ]; then
   wineserver -w
 fi
 
+# COMPAT_REG=1: compat.c test - fake Windows compatibility entries for Z:\tmp\am\Armymen.exe (Layers in HKCU + HKLM,
+# a Compatibility Assistant record, a GOG shim database value under Custom); removed again at the end (shared prefix).
+CK='HKLM\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags'
+compat_reg() {   # compat_reg add|delete
+  local a=$1 x=; [ "$a" = add ] && x="/t REG_SZ /d WINXPSP3"
+  wine reg $a "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" /v 'Z:\tmp\am\Armymen.exe' $x /f
+  wine reg $a "$CK\Layers" /v 'Z:\tmp\am\Armymen.exe' $x /f
+  [ "$a" = add ] && x="/t REG_BINARY /d 00"
+  wine reg $a "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store" /v 'Z:\tmp\am\Armymen.exe' $x /f
+  [ "$a" = add ] && x="/t REG_QWORD /d 1"
+  wine reg $a "$CK\Custom\Armymen.exe" /v '{a128067c-bf19-4f71-a230-8c39856f1e74}.sdb' $x /f
+}
+compat_reg_dump() { for k in "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$CK\Layers" \
+  "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store" "$CK\Custom\Armymen.exe"; do
+  echo "== $k"; wine reg query "$k" 2>&1 | tr -d '\r' | grep -v '^$'; done; }
+if [ -n "${COMPAT_REG:-}" ]; then compat_reg add >/dev/null 2>&1; compat_reg_dump > "$OUT/compat-reg-before.txt"; fi
 # env DPI=144|192: pretend Windows display scaling is 150%|200% (LogPixels), reset afterwards
 if [ -n "${DPI:-}" ]; then wine reg add "HKCU\Control Panel\Desktop" /v LogPixels /t REG_DWORD /d "$DPI" /f >/dev/null 2>&1; fi
 cd "$GAMEDIR"
+# GAME_ENV="A=b C=d": environment for the game (e.g. __COMPAT_LAYER=DWM8And16BitMitigation for compat.c tests)
+for kv in ${GAME_ENV:-}; do export "$kv"; done
 # Virtual desktop lets the game "change display mode" like Proton/gamescope does.
 WINEDEBUG="${WINEDEBUG_GAME:--all}" wine explorer /desktop=AM,${DESKTOP} Armymen.exe "${ARGS[@]}" > "$OUT/wine.log" 2>&1 &
 GPID=$!
@@ -149,6 +169,9 @@ if [ -n "${DPI:-}" ]; then wine reg delete "HKCU\Control Panel\Desktop" /v LogPi
 kill $XPID 2>/dev/null
 echo "done; game pid was $GPID"
 cp "$GAMEDIR"/armymen-mod.log "$OUT/" 2>/dev/null
+cp "$GAMEDIR"/*"WRONG VERSION.txt" "$OUT/" 2>/dev/null
+if [ -n "${COMPAT_REG:-}" ]; then compat_reg_dump > "$OUT/compat-reg-after.txt"; compat_reg delete >/dev/null 2>&1; wineserver -w; fi
+ls "$GAMEDIR" | grep -i "\.exe$\|\.manifest$\|WRONG VERSION" > "$OUT/exes.txt"
 cp "$GAMEDIR"/armymen-mod.ini "$OUT/armymen-mod.after.ini" 2>/dev/null   # what the run wrote (bindings, switches)
 if [ -d "$GAMEDIR/recordings" ]; then mkdir -p "$OUT/recordings"; cp "$GAMEDIR"/recordings/*.jsonl "$OUT/recordings/" 2>/dev/null; fi
 ls -la "$OUT"
